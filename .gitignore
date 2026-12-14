@@ -1,0 +1,6 @@
+.env
+
+# Project folders
+flag_cache/
+logo_cache/
+map_cache/
