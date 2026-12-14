@@ -17,13 +17,17 @@ import os
 import signal
 import sys
 import time
+from collections import deque
 from datetime import datetime
-
-import os
 from dotenv import load_dotenv
 
 import requests
-from PIL import Image, ImageDraw, ImageEnhance, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFont
+
+try:
+    import qrcode          # only needed for aircraft photo cards:  pip3 install qrcode
+except ImportError:
+    qrcode = None
 
 load_dotenv()
 
@@ -41,7 +45,13 @@ CYCLE_SECONDS = 10          # how long each card stays on screen
 MAX_CARDS = 3               # nearest planes to rotate through
 SHOW_RADAR = True           # include a mini radar card in the rotation
 SATELLITE_MAP = True        # satellite imagery behind the radar (needs internet on first run; tiles are cached)
-MAP_BRIGHTNESS = 1        # 1.0 = full brightness, lower = darker map so planes stand out
+MAP_BRIGHTNESS = 0.6        # 1.0 = full brightness, lower = darker map so planes stand out
+
+TRAILS = True              # faint line behind each plane showing where it has been
+TRAIL_MINUTES = 3           # how far back trails go (longer = lines cross the whole radar)
+PHOTOS = True               # aircraft photo cards (needs:  pip3 install qrcode)
+PHOTO_MAX_CARDS = 2         # photo cards for the nearest N planes
+YOUR_CONTACT = os.getenv("YOUR_CONTACT")           # your email or name: sent to the photo service so it can identify the app
 
 # Filters (None = off)
 MIN_ALT_FT = None           # e.g. 500 to hide planes right on the ground
@@ -79,6 +89,9 @@ ROUTE_URL = "https://api.adsbdb.com/v0/callsign/{cs}"
 # free for non-commercial use with attribution (Contains modified Copernicus Sentinel data 2020).
 MAP_URL = "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/{z}/{y}/{x}.jpg"
 MAP_MAX_ZOOM = 13
+# Photos: planespotters.net public photo API. Terms require crediting the photographer on screen
+# and giving viewers a way to reach the original photo page (we draw a QR code for that).
+PHOTO_API = "https://api.planespotters.net/pub/photos/hex/{hex}"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOGO_DIR = os.path.join(HERE, "logo_cache")
@@ -271,6 +284,7 @@ def fetch_planes():
         a["_bearing"] = bearing_deg(HOME_LAT, HOME_LON, a["lat"], a["lon"])
         planes.append(a)
     planes.sort(key=lambda p: p["_dist"])
+    update_trails(planes)
     return planes
 
 
@@ -595,38 +609,166 @@ def get_map_background():
     return _map_bg
 
 
-# --- aeroplane icon ---------------------------------------------------------
+# --- aeroplane icons by type -------------------------------------------------
 
-# Top-down airliner outline, nose pointing up, coordinates in -1..1.
-PLANE_SHAPE = [
-    (0.00, -1.00), (0.12, -0.70), (0.12, -0.20), (1.00, 0.25), (1.00, 0.42), (0.12, 0.22),
-    (0.12, 0.60), (0.45, 0.88), (0.45, 1.00), (0.00, 0.90), (-0.45, 1.00), (-0.45, 0.88),
-    (-0.12, 0.60), (-0.12, 0.22), (-1.00, 0.42), (-1.00, 0.25), (-0.12, -0.20), (-0.12, -0.70),
-]
+def _sym(right, tail_y, nose_y=-1.0):
+    """Build a symmetric outline from its right-hand side (nose and tail are on the centre line)."""
+    return [(0.0, nose_y)] + right + [(0.0, tail_y)] + [(-x, y) for x, y in reversed(right)]
+
+
+PLANE_SHAPES = {
+    "airliner": _sym([(0.12, -0.70), (0.12, -0.20), (1.00, 0.25), (1.00, 0.42), (0.12, 0.22),
+                      (0.12, 0.60), (0.45, 0.88), (0.45, 1.00)], 0.90),
+    "heavy":    _sym([(0.11, -0.75), (0.11, -0.25), (1.00, 0.38), (1.00, 0.55), (0.11, 0.22),
+                      (0.11, 0.64), (0.52, 0.90), (0.52, 1.00)], 0.93),
+    "bizjet":   _sym([(0.09, -0.70), (0.09, -0.10), (0.78, 0.38), (0.78, 0.52), (0.09, 0.30),
+                      (0.09, 0.72), (0.36, 0.93), (0.36, 1.00)], 0.92),
+    "light":    _sym([(0.10, -0.85), (0.12, -0.20), (1.00, -0.20), (1.00, 0.08), (0.12, 0.10),
+                      (0.10, 0.65), (0.42, 0.72), (0.42, 0.92)], 0.95),
+}
+ICON_SCALE = {"heavy": 1.25, "airliner": 1.0, "bizjet": 0.85, "light": 0.8, "heli": 1.0}
+
+HELI_TYPES = {"EC35", "EC45", "EC30", "EC20", "EC55", "H160", "H135", "H145", "A109", "A119", "A139",
+              "A169", "A189", "S76", "S92", "S61", "S64", "AS50", "AS55", "AS65", "AS32", "AS3B",
+              "R44", "R22", "R66", "B06", "B407", "B412", "B429", "B505", "H500", "H60", "NH90",
+              "MI8", "LYNX", "PUMA", "SCOUT", "GAZL", "EN28", "EXPL"}
+LIGHT_TYPES = {"C172", "C152", "C182", "C206", "C208", "C210", "PA28", "PA31", "PA34", "PA38", "PA44",
+               "PA46", "P28A", "P28R", "SR20", "SR22", "DA20", "DA40", "DA42", "DA62", "TB20", "TB10",
+               "TOBA", "BE33", "BE35", "BE36", "BE58", "BE55", "M20P", "M20T", "AA5", "G115", "PC12",
+               "TBM7", "TBM8", "TBM9", "GLID", "RV7", "RV8", "RV9", "EVSS", "SKPA", "P180"}
+BIZ_TYPES = {"C25A", "C25B", "C25C", "C25M", "C510", "C525", "C550", "C560", "C56X", "C680", "C68A",
+             "C700", "C750", "GLF2", "GLF3", "GLF4", "GLF5", "GLF6", "GL5T", "GL6T", "GL7T", "GL8T",
+             "GLEX", "CL30", "CL35", "CL60", "CL64", "E50P", "E55P", "E545", "E550", "LJ35", "LJ40",
+             "LJ45", "LJ55", "LJ60", "LJ75", "FA50", "FA6X", "FA7X", "FA8X", "F900", "F2TH", "H25B",
+             "H25C", "PRM1", "BE40", "HDJT", "SF50"}
+REGIONAL_TYPES = {"AT72", "AT75", "AT76", "AT45", "AT46", "DH8A", "DH8B", "DH8C", "DH8D", "SF34",
+                  "B190", "JS41", "E120", "F50", "SB20"}
+HEAVY_TYPES = {"A306", "A332", "A333", "A338", "A339", "A342", "A343", "A345", "A346", "A359", "A35K",
+               "A388", "B744", "B748", "B762", "B763", "B764", "B772", "B77L", "B773", "B77W", "B788",
+               "B789", "B78X", "A124", "A225", "C5M", "C17", "BLCF", "A3ST", "A337", "K35R", "KC10",
+               "MD11", "IL76", "A400"}
+
+
+def icon_kind(a):
+    t = (a.get("t") or "").upper()
+    cat = (a.get("category") or "").upper()
+    if t in HELI_TYPES or cat == "A7":
+        return "heli"
+    if t in REGIONAL_TYPES:
+        return "airliner"
+    if t in LIGHT_TYPES or cat in ("A1", "B1", "B4"):
+        return "light"
+    if t in BIZ_TYPES:
+        return "bizjet"
+    if t in HEAVY_TYPES or cat == "A5":
+        return "heavy"
+    if cat == "A2":
+        return "bizjet"
+    return "airliner"
+
+
+def _draw_heli(d, c, u, fill, grow):
+    """Top-down helicopter: body, tail boom, tail fin and a main rotor cross."""
+    g = grow
+    d.ellipse([c - 0.34 * u * g, c - 0.55 * u * g, c + 0.34 * u * g, c + 0.40 * u * g], fill=fill)
+    d.rectangle([c - 0.08 * u * g, c + 0.20 * u, c + 0.08 * u * g, c + 1.00 * u], fill=fill)
+    d.rectangle([c - 0.22 * u * g, c + 0.90 * u, c + 0.22 * u * g, c + 1.02 * u * g], fill=fill)
+    width = max(3, int(0.15 * u * g))
+    for ang in (20.0, 110.0):
+        dx, dy = math.cos(math.radians(ang)) * 0.90 * u, math.sin(math.radians(ang)) * 0.90 * u
+        d.line([c - dx, c - 0.08 * u - dy, c + dx, c - 0.08 * u + dy], fill=fill, width=width)
+
+
 _icon_cache = {}
 
 
-def plane_icon(colour, heading, wingspan):
-    """Small anti-aliased aeroplane with a dark outline, rotated to the given heading."""
-    key = (colour, int(round(heading / 10.0)) % 36, wingspan)
+def plane_icon(colour, heading, wingspan, kind="airliner"):
+    """Small anti-aliased aircraft silhouette with a dark outline, rotated to the given heading."""
+    key = (colour, int(round(heading / 10.0)) % 36, wingspan, kind)
     if key in _icon_cache:
         return _icon_cache[key]
     S = 4                                    # draw big, shrink for smooth edges
-    canvas = int(wingspan * S * 1.6)
+    ws = wingspan * ICON_SCALE.get(kind, 1.0)
+    canvas = int(ws * S * 1.7)
     c = canvas / 2
-    half = wingspan * S / 2
-
-    def pts(scale):
-        return [(c + px * half * scale, c + py * half * scale) for px, py in PLANE_SHAPE]
-
+    half = ws * S / 2
     im = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    d.polygon(pts(1.22), fill=(0, 0, 0, 230))      # outline
-    d.polygon(pts(1.0), fill=colour + (255,))
+    if kind == "heli":
+        _draw_heli(d, c, half, (0, 0, 0, 230), 1.35)
+        _draw_heli(d, c, half, colour + (255,), 1.0)
+    else:
+        shape = PLANE_SHAPES.get(kind, PLANE_SHAPES["airliner"])
+        for scale, fill in ((1.22, (0, 0, 0, 230)), (1.0, colour + (255,))):
+            d.polygon([(c + px * half * scale, c + py * half * scale) for px, py in shape], fill=fill)
     im = im.rotate(-heading, resample=Image.BICUBIC)
     im = im.resize((canvas // S, canvas // S), Image.LANCZOS)
     _icon_cache[key] = im
     return im
+
+
+# --- trails -------------------------------------------------------------------
+
+_trails = {}      # hex -> deque of (timestamp, lat, lon), oldest first
+
+
+def offset_point(lat, lon, brg, dist_nm):
+    """Point reached from (lat, lon) travelling dist_nm along bearing brg."""
+    d = dist_nm / 3440.065
+    b, p1, l1 = math.radians(brg), math.radians(lat), math.radians(lon)
+    p2 = math.asin(math.sin(p1) * math.cos(d) + math.cos(p1) * math.sin(d) * math.cos(b))
+    l2 = l1 + math.atan2(math.sin(b) * math.sin(d) * math.cos(p1), math.cos(d) - math.sin(p1) * math.sin(p2))
+    return math.degrees(p2), math.degrees(l2)
+
+
+def update_trails(planes):
+    now = time.time()
+    ttl = TRAIL_MINUTES * 60
+    for a in planes:
+        key = a.get("hex")
+        if not key:
+            continue
+        dq = _trails.setdefault(key, deque())
+        if not dq or (dq[-1][1], dq[-1][2]) != (a["lat"], a["lon"]):
+            dq.append((now, a["lat"], a["lon"]))
+    for key in list(_trails):
+        dq = _trails[key]
+        while dq and dq[0][0] < now - ttl:
+            dq.popleft()
+        if not dq:
+            del _trails[key]
+
+
+def draw_trails(img, planes):
+    """Fading line behind each plane, clipped to the radar circle."""
+    if not TRAILS:
+        return img
+    cx, cy, R = RADAR_CX, RADAR_CY, RADAR_R
+    scale = R / max(RADIUS_NM, 1)
+    overlay = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    drew = False
+    for i, a in enumerate(planes):
+        pts = _trails.get(a.get("hex"))
+        if not pts or len(pts) < 2:
+            continue
+        xy = []
+        for _, lat, lon in pts:
+            dist = haversine_nm(HOME_LAT, HOME_LON, lat, lon)
+            b = math.radians(bearing_deg(HOME_LAT, HOME_LON, lat, lon))
+            xy.append((cx + math.sin(b) * dist * scale, cy - math.cos(b) * dist * scale))
+        colour = AMBER if i == 0 else CYAN
+        n = len(xy) - 1
+        for k in range(n):
+            alpha = int(50 + 170 * (k + 1) / n)
+            od.line([xy[k], xy[k + 1]], fill=colour + (alpha,), width=2)
+        drew = True
+    if not drew:
+        return img
+    circle = Image.new("L", (SIZE, SIZE), 0)
+    ImageDraw.Draw(circle).ellipse([cx - R, cy - R, cx + R, cy + R], fill=255)
+    overlay.putalpha(ImageChops.multiply(overlay.getchannel("A"), circle))
+    return Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
 
 
 # --- the radar card ---------------------------------------------------------
@@ -659,6 +801,9 @@ def render_radar(planes):
     if bg is not None:
         d.text((SIZE - 4, SIZE - 4), "\u00a9 EOX Sentinel-2 cloudless", font=font(9), fill=(220, 225, 235),
                anchor="rb", stroke_width=1, stroke_fill=(0, 0, 0))
+
+    img = draw_trails(img, planes)
+    d = ImageDraw.Draw(img)
     d.ellipse([cx - 4, cy - 4, cx + 4, cy + 4], outline=WHITE, width=2)
 
     scale = R / max(RADIUS_NM, 1)
@@ -670,7 +815,7 @@ def render_radar(planes):
         x, y = cx + math.sin(b) * r, cy - math.cos(b) * r
         colour = AMBER if i == 0 else CYAN
         if num(a.get("track")):
-            icon = plane_icon(colour, a["track"], 20 if i == 0 else 15)
+            icon = plane_icon(colour, a["track"], 20 if i == 0 else 15, icon_kind(a))
             img.paste(icon, (int(round(x - icon.width / 2)), int(round(y - icon.height / 2))), icon)
         else:
             rad = 5 if i == 0 else 4
@@ -682,6 +827,118 @@ def render_radar(planes):
             lx = min(max(x + 11, 4), SIZE - w - 4)
             ly = min(max(y, RADAR_TOP + 10), SIZE - 14)
             d.text((lx, ly), label, font=f, fill=WHITE, anchor="lm", stroke_width=2, stroke_fill=(0, 0, 0))
+    return img
+
+
+# --- aircraft photos ----------------------------------------------------------
+
+_photo_cache = {}        # hex -> dict(img, who, link, qr) or None. Kept in memory only, not on disk.
+_photo_retry_at = {}
+
+
+def _photo_headers():
+    who = f"; {YOUR_CONTACT}" if YOUR_CONTACT else ""
+    return {"User-Agent": f"smalltv-flight-tracker/1.0 (personal flight display{who})"}
+
+
+def make_qr(link):
+    """QR code image for a link, or None if it can't be made small enough for the card."""
+    try:
+        q = qrcode.QRCode(version=None, error_correction=qrcode.constants.ERROR_CORRECT_L,
+                          box_size=2, border=1)
+        q.add_data(link)
+        q.make(fit=True)
+        im = q.make_image(fill_color="black", back_color="white").convert("RGB")
+    except (ValueError, OSError):
+        return None
+    return im if im.width <= 90 else None
+
+
+def get_photo(a):
+    """Latest photo for this aircraft from planespotters.net, with photographer credit and link."""
+    if not PHOTOS or qrcode is None:
+        return None
+    hexid = (a.get("hex") or "").strip().upper()
+    if not hexid or hexid.startswith("~"):
+        return None
+    if hexid in _photo_cache:
+        return _photo_cache[hexid]
+    if time.time() < _photo_retry_at.get(hexid, 0):
+        return None
+    try:
+        resp = requests.get(PHOTO_API.format(hex=hexid), headers=_photo_headers(), timeout=6)
+        if resp.status_code == 404:
+            _photo_cache[hexid] = None
+            return None
+        resp.raise_for_status()
+        photos = resp.json().get("photos") or []
+        p = photos[0] if photos else {}
+        src = (p.get("thumbnail_large") or p.get("thumbnail") or {}).get("src")
+        link, who = p.get("link"), (p.get("photographer") or "").strip()
+        # The terms require a photographer credit and a link, so skip photos without both.
+        if not (src and link and who):
+            _photo_cache[hexid] = None
+            return None
+        ir = requests.get(src, headers=_photo_headers(), timeout=8)
+        ir.raise_for_status()
+        im = Image.open(io.BytesIO(ir.content)).convert("RGB")
+        qr = make_qr(link)
+        entry = {"img": im, "who": who, "link": link, "qr": qr} if qr is not None else None
+        _photo_cache[hexid] = entry
+        return entry
+    except (requests.RequestException, ValueError, OSError, KeyError, TypeError, AttributeError):
+        _photo_retry_at[hexid] = time.time() + 300
+        return None
+
+
+def wrap_text(d, text, f, max_w, max_lines):
+    lines, cur = [], ""
+    for word in text.split():
+        trial = (cur + " " + word).strip()
+        if d.textlength(trial, font=f) <= max_w or not cur:
+            cur = trial
+        else:
+            lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = lines[-1].rstrip() + "\u2026"
+    return lines
+
+
+def render_photo(a, photo):
+    img = Image.new("RGB", (SIZE, SIZE), BG)
+    d = ImageDraw.Draw(img)
+    title = f"{callsign_of(a)}  {aircraft_name(a)}".strip()
+    d.rectangle([0, 0, SIZE, 28], fill=HEADER_BG)
+    d.text((12, 14), title, font=fit_font(d, title, SIZE - 24, 14, True), fill=AMBER, anchor="lm")
+
+    # Photo: scale to the card width, crop to the middle band.
+    p = photo["img"]
+    ph = max(1, round(p.height * SIZE / p.width))
+    p = p.resize((SIZE, ph), Image.LANCZOS)
+    band = 124
+    top = max(0, (ph - band) // 2)
+    p = p.crop((0, top, SIZE, top + min(band, ph)))
+    img.paste(p, (0, 28))
+
+    # Credit + QR code (required by the photo service's terms).
+    qr = photo["qr"]
+    qx, qy = SIZE - 8 - qr.width, 152 + (88 - qr.height) // 2
+    img.paste(qr, (qx, qy))
+    text_w = qx - 10 - 8
+    f = font(14, True)
+    lines = wrap_text(d, "\u00a9 " + photo["who"], f, text_w, 2)
+    if any(d.textlength(t, font=f) > text_w for t in lines):
+        f = font(11, True)
+    y = 168
+    for line in lines:
+        d.text((10, y), line, font=f, fill=WHITE, anchor="lm")
+        y += 18
+    d.text((10, 212), "planespotters.net", font=font(12), fill=GREY, anchor="lm")
+    d.text((10, 227), "scan for full photo", font=font(11), fill=DIM, anchor="lm")
     return img
 
 
@@ -713,6 +970,10 @@ def build_cards(planes_all):
     normal = [a for a in planes if id(a) not in alert_ids][:MAX_CARDS]
     for i, a in enumerate(normal):
         cards.append(render_plane(a, i, len(planes)))
+        if i < PHOTO_MAX_CARDS:
+            photo = get_photo(a)
+            if photo:
+                cards.append(render_photo(a, photo))
 
     if SHOW_RADAR and planes_all and (normal or alerts):
         cards.append(render_radar(planes_all))
@@ -785,7 +1046,7 @@ def sample_planes():
     for cs, route in {"BAW123": ("LHR", "JFK"), "EZY45AB": ("LGW", "AMS"), "UAE7": ("DXB", "LHR"),
                       "VIR9": ("LHR", "LAX")}.items():
         _route_cache[cs] = route
-    return [
+    planes = [
         {"flight": "BAW123 ", "t": "A320", "r": "G-EUYA", "alt_baro": 4200, "gs": 210, "baro_rate": 1800,
          "_dist": 3.4, "_bearing": 310, "track": 280, "hex": "a1"},
         {"flight": "EZY45AB ", "t": "A319", "r": "G-EZBA", "alt_baro": 2800, "gs": 165, "baro_rate": -900,
@@ -798,7 +1059,20 @@ def sample_planes():
          "_dist": 11.0, "_bearing": 20, "track": 200, "hex": "a5"},
         {"flight": "VIR9", "t": "B789", "r": "G-VZIG", "alt_baro": 3000, "gs": 180, "baro_rate": -1200,
          "squawk": "7700", "_dist": 12.5, "_bearing": 270, "track": 100, "hex": "a6"},
+        {"flight": "HELI1", "t": "EC35", "r": "G-NHAA", "alt_baro": 1100, "gs": 110, "baro_rate": 0,
+         "_dist": 4.5, "_bearing": 45, "track": 135, "hex": "a7"},
+        {"flight": "EXEC1", "t": "C25A", "r": "G-EXEC", "alt_baro": 5200, "gs": 230, "baro_rate": 600,
+         "_dist": 8.0, "_bearing": 140, "track": 330, "hex": "a8"},
     ]
+    now = time.time()
+    for a in planes:
+        a["lat"], a["lon"] = offset_point(HOME_LAT, HOME_LON, a["_bearing"], a["_dist"])
+        pts = []
+        for k in range(0, TRAIL_MINUTES * 2 + 1):          # a point every 30 seconds
+            back = offset_point(a["lat"], a["lon"], (a["track"] + 180) % 360, a["gs"] * (k * 30) / 3600.0)
+            pts.append((now - k * 30, back[0], back[1]))
+        _trails[a["hex"]] = deque(reversed(pts))
+    return planes
 
 
 def preview():
