@@ -27,7 +27,7 @@ Other features:
 - **Different icons by aircraft type:** airliner, heavy jet, business jet, light aircraft, helicopter.
 - **Filters:** show only planes within a certain altitude band or distance.
 - **Night mode:** dims the screen and slows updates overnight.
-- **Switch back on exit:** optionally returns the TV to your usual theme when you stop the script.
+- **Switch back on exit:** optionally returns the TV to your usual app (such as the clock) when you stop the script.
 - **Preview mode:** draws sample cards to image files without needing the TV.
 
 ---
@@ -36,7 +36,7 @@ Other features:
 
 ```
  flight data APIs ──►  main.py  ──► draws 240x240 JPEG cards ──► uploads over wifi ──► SmallTV Pro
- (adsb.lol, etc.)    (your Mac / Pi)                            (HTTP, local network)  (photo album theme)
+ (adsb.lol, etc.)    (your Mac / Pi)                            (HTTP, local network)  (Picture app)
 ```
 
 Every cycle the script:
@@ -44,7 +44,7 @@ Every cycle the script:
 1. **Fetches** every aircraft within your search radius from free community ADS-B feeds (adsb.lol, with airplanes.live as a fallback).
 2. **Enriches** the nearest planes with an airline logo, country flag, route (adsbdb), and a photo (Planespotters.net).
 3. **Draws** each card as a 240x240 image using Pillow.
-4. **Uploads** the image to the TV (`/doUpload`) and tells it to show it (`/set?img=...`). The TV is put in its **photo album theme**, the only built-in theme that displays custom images.
+4. **Uploads** the image to the TV (`/doUpload`) and tells it to show it (`/set?img=...`). The TV is switched to its **Picture** app (`/set?open_app=Picture`), the app that displays uploaded images.
 5. **Rotates** through the cards every few seconds, refreshing the flight data every 30 seconds.
 
 Because the TV only displays pictures, **a computer has to keep running the script**. If you stop it, the TV keeps showing the last card.
@@ -92,17 +92,20 @@ HOME_LON=-0.1278
 
 Use your own TV address and your home's coordinates (right-click your house in Google Maps to copy them). **Keep this file private**: it contains your home's location. If the project is in a Git repository, add `.env` to `.gitignore`.
 
-### 4. Find your photo album theme number (one-off test)
+### 4. Check the TV's app names (one-off test)
 
-The TV needs to be switched to its photo album theme, and the number can differ between units. Upload any small image and test. With a 240x240 JPEG called `test.jpg` (on a Mac, `sips -z 240 240 -s format jpeg photo.jpg --out test.jpg` makes one):
+The Pro switches screens by **app name**, not by theme number. Check that the two commands the script relies on work on your TV (replace the IP):
 
 ```
-curl -F "file=@test.jpg" "http://192.168.1.57/doUpload?dir=/image/"
-curl "http://192.168.1.57/set?img=/image/test.jpg"
-curl "http://192.168.1.57/set?theme=3"
+curl "http://192.168.1.57/set?open_app=Clock"
+curl "http://192.168.1.57/set?open_app=Picture"
 ```
 
-If your image appears, theme **3** is right (the default in the script). If the TV shows its clock or weather instead, try `theme=4`, and set `PHOTO_ALBUM_THEME` in `main.py` to the number that works.
+The TV should change screen after each one. You can see which apps your TV has by opening `http://192.168.1.57/.sys/app.json`, which lists them (for example `clock`, `weather`, `picture`, `stock`).
+
+If a name doesn't work, open the TV's settings page in your browser, press F12, go to the **Network** tab, switch to that app from the page, and look at the request it sends (it looks like `/set?open_app=Stock`). Use the exact name from there.
+
+> Older guides describe `/set?theme=N` with numbers 1 to 7. That is for the Ultra model. On the Pro it is accepted (the TV replies `OK`) but does nothing.
 
 ### 5. Try the preview
 
@@ -130,8 +133,8 @@ Edit the block at the top of `main.py` (the `EDIT THESE` section). Your home loc
 
 | Setting | Default | What it does |
 |---|---|---|
-| `PHOTO_ALBUM_THEME` | `3` | The TV theme number that displays uploaded images |
-| `USUAL_THEME` | `None` | Theme number to switch back to when you stop the script |
+| `PICTURE_APP` | `"Picture"` | The TV app that displays uploaded images |
+| `USUAL_APP` | `None` | App to switch back to when you stop the script, e.g. `"Clock"` (`None` = leave as is) |
 | `RADIUS_NM` | `15` | Search radius in nautical miles |
 | `REFRESH_SECONDS` | `30` | How often to fetch new flight data (keep at 15 or more) |
 | `CYCLE_SECONDS` | `10` | How long each card stays on screen |
@@ -221,8 +224,8 @@ Aircraft photos are **not** saved to disk, only kept in memory while the script 
 | `Can't reach the TV` | Wrong `TV_IP`, TV not on wifi, or your computer is on a different network. Open `http://<TV_IP>/v.json` in a browser |
 | `TypeError` or `float() argument must be...` on start | `.env` is missing or doesn't have `HOME_LAT` / `HOME_LON`. It must be in the same folder you run the script from |
 | `403 Forbidden` from a flight source | The script already falls back to a second source. If both fail, check your internet connection and try again later |
-| Test image or cards don't appear | Wrong theme number. Try `PHOTO_ALBUM_THEME = 4` |
-| Screen shows old cards after stopping | Expected: the TV keeps the last image. Switch themes from its settings page, or set `USUAL_THEME` |
+| Cards don't appear on the TV | The TV isn't in its Picture app. Run `curl "http://<TV_IP>/set?open_app=Picture"` and check the name works (see setup step 4) |
+| Screen shows old cards after stopping | Expected: the TV keeps the last image. Switch app from its settings page, or set `USUAL_APP = "Clock"` |
 | Radar never appears | It only shows when there are aircraft in range, and `SHOW_RADAR` is `True`. It comes up after the plane cards |
 | `satellite map unavailable` | The map server couldn't be reached. The radar falls back to plain, and the script retries every 10 minutes |
 | No photo cards | `qrcode` isn't installed, `PHOTOS` is `False`, or the aircraft has no photo (many don't) |
@@ -237,7 +240,7 @@ Aircraft photos are **not** saved to disk, only kept in memory while the script 
 - **Flash memory wear.** Every changed card is a file written to the TV's flash storage. Updating every few seconds all day is a lot of writes. The script skips uploads when a card hasn't changed and slows down at night. If you plan to leave it running for months, raise `CYCLE_SECONDS` to 20 or more.
 - **Data is community-provided.** Free ADS-B feeds can lag, have gaps, or occasionally go down. Not every aircraft broadcasts a position, and private or military flights may be hidden.
 - **Routes can be wrong.** Routes are looked up by callsign, and callsigns are sometimes reused. Private and charter flights show `ROUTE UNKNOWN`.
-- **The TV's upload interface is not an official API.** The commands used here (`/doUpload`, `/set`) were worked out from community documentation and tested on firmware V3.4.88EN. A firmware update could change them.
+- **The TV's upload interface is not an official API.** The commands used here (`/doUpload`, `/set?img=`, `/set?open_app=`) were worked out from community documentation and the TV's own settings page, and tested on firmware V3.4.88EN. A firmware update could change them.
 - **Not for navigation or safety use.** This is a hobby display.
 
 ---
@@ -262,5 +265,3 @@ This project is **for personal, non-commercial use**, partly because of the sate
 ## Possible future additions
 
 Ideas that haven't been built: flight "closest approach" predictions ("overhead in 2 min"), arriving/departing badges, a watchlist for specific callsigns or registrations, phone notifications, a daily stats card, and a unit selector (feet/metres, knots/mph, km/miles).
-
-

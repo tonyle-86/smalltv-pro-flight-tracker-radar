@@ -36,8 +36,8 @@ TV_IP = os.getenv("TV_IP")
 HOME_LAT = float(os.getenv("HOME_LAT"))   # <-- put your own latitude here
 HOME_LON = float(os.getenv("HOME_LON"))    # <-- and longitude (find them in Google/Apple Maps)
 
-PHOTO_ALBUM_THEME = 3       # the theme number that showed your test image
-USUAL_THEME = None          # e.g. 1 = switch back to that theme when you stop the script (None = leave as is)
+PICTURE_APP = "Picture"     # the TV app that shows uploaded images
+USUAL_APP = "Clock"       # e.g. "Clock" = app to switch back to when you stop the script (None = leave as is)
 
 RADIUS_NM = 15              # search radius, nautical miles
 REFRESH_SECONDS = 30        # how often to fetch new flight data (keep >= 15)
@@ -1033,11 +1033,11 @@ def restore_tv():
     try:
         if _dimmed:
             tv_get(f"/set?brt={DAY_BRIGHTNESS}")
-        if USUAL_THEME is not None:
-            tv_get(f"/set?theme={USUAL_THEME}")
-            print(f"Switched TV back to theme {USUAL_THEME}.")
-    except requests.RequestException:
-        pass
+        if USUAL_APP:
+            reply = tv_get(f"/set?open_app={USUAL_APP}")
+            print(f"Switched TV back to {USUAL_APP} (TV replied: {reply!r}).")
+    except requests.RequestException as e:
+        print(f"Couldn't switch the TV back: {e}")
 
 
 # ------------------------------------------------------------------ main
@@ -1096,7 +1096,7 @@ def main():
 
     print(f"Tracking aircraft within {RADIUS_NM} nm of {HOME_LAT}, {HOME_LON}. Ctrl+C to stop.")
     try:
-        tv_get(f"/set?theme={PHOTO_ALBUM_THEME}")
+        tv_get(f"/set?open_app={PICTURE_APP}")
     except requests.RequestException as e:
         print(f"Can't reach the TV at {TV_IP}: {e}")
         return
