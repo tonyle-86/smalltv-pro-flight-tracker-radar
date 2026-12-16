@@ -67,7 +67,7 @@ Because the TV only displays pictures, **a computer has to keep running the scri
 Look at your router's device list, or the TV's settings page. Check it works by opening this in a browser (replace the IP):
 
 ```
-http://192.168.1.57/v.json
+http://192.***.*.**/v.json
 ```
 
 You should see something like `{"m": "GeekMagic SmallTV-PRO","v":"V3.4.88EN"}`. Give the TV a fixed IP in your router settings so the address doesn't change.
@@ -85,7 +85,7 @@ pip3 install requests pillow python-dotenv qrcode
 In the same folder as `main.py`, create a file called `.env`:
 
 ```
-TV_IP=192.168.1.57
+TV_IP=192.***.*.**
 HOME_LAT=51.5074
 HOME_LON=-0.1278
 ```
@@ -97,11 +97,11 @@ Use your own TV address and your home's coordinates (right-click your house in G
 The Pro switches screens by **app name**, not by theme number. Check that the two commands the script relies on work on your TV (replace the IP):
 
 ```
-curl "http://192.168.1.57/set?open_app=Clock"
-curl "http://192.168.1.57/set?open_app=Picture"
+curl "http://192.***.*.**/set?open_app=Clock"
+curl "http://192.***.*.**/set?open_app=Picture"
 ```
 
-The TV should change screen after each one. You can see which apps your TV has by opening `http://192.168.1.57/.sys/app.json`, which lists them (for example `clock`, `weather`, `picture`, `stock`).
+The TV should change screen after each one. You can see which apps your TV has by opening `http://192.***.*.**/.sys/app.json`, which lists them (for example `clock`, `weather`, `picture`, `stock`).
 
 If a name doesn't work, open the TV's settings page in your browser, press F12, go to the **Network** tab, switch to that app from the page, and look at the request it sends (it looks like `/set?open_app=Stock`). Use the exact name from there.
 
