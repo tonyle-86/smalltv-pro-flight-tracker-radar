@@ -37,7 +37,7 @@ HOME_LAT = float(os.getenv("HOME_LAT"))   # <-- put your own latitude here
 HOME_LON = float(os.getenv("HOME_LON"))    # <-- and longitude (find them in Google/Apple Maps)
 
 PICTURE_APP = "Picture"     # the TV app that shows uploaded images
-USUAL_APP = "Clock"       # e.g. "Clock" = app to switch back to when you stop the script (None = leave as is)
+USUAL_APP = "Weather"       # e.g. "Clock" = app to switch back to when you stop the script (None = leave as is)
 
 RADIUS_NM = 15              # search radius, nautical miles
 REFRESH_SECONDS = 30        # how often to fetch new flight data (keep >= 15)
@@ -492,10 +492,11 @@ def render_plane(a, pos, total, alert=None):
         f = font(24, True)
         x = 12
         d.text((x, 130), route[0], font=f, fill=WHITE, anchor="lm")
-        x += d.textlength(route[0], font=f) + 10
-        d.line([(x, 130), (x + 20, 130)], fill=AMBER, width=3)
-        d.polygon([(x + 30, 130), (x + 19, 123), (x + 19, 137)], fill=AMBER)
-        x += 40
+        x += d.textlength(route[0], font=f) + 6
+        kind = icon_kind(a)
+        icon = plane_icon(AMBER, 90, 20, "airliner" if kind == "heli" else kind)
+        img.paste(icon, (int(x), 130 - icon.height // 2), icon)
+        x += icon.width + 4
         d.text((x, 130), route[1], font=f, fill=WHITE, anchor="lm")
     else:
         d.text((12, 130), "ROUTE UNKNOWN", font=font(13, True), fill=DIM, anchor="lm")
